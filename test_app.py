@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -20,11 +21,181 @@ APP = str(HERE / "app.py")
 
 failures: list[str] = []
 
+_APP_CACHE: dict = {}
+
+
+def unit_app():
+    """계산 함수·조합 생성기 단위 테스트용 app 모듈.
+
+    실제 앱을 임시 데이터 폴더에서 불러와 데이터 파일을 건드리지 않는다.
+    (Streamlit 실행 문맥이 없어 경고가 몇 줄 나오지만 계산은 그대로 동작한다.)
+    """
+    if "mod" in _APP_CACHE:
+        return _APP_CACHE["mod"]
+    import importlib
+
+    tmp = Path(tempfile.mkdtemp(prefix="lotto-unit-"))
+    (tmp / "data").mkdir()
+    shutil.copy(HERE / "data" / "seed_draws.json", tmp / "data" / "seed_draws.json")
+    keys = ("LOTTO_DATA_DIR", "LOTTO_NO_AUTOSYNC")
+    old = {k: os.environ.get(k) for k in keys}
+    os.environ["LOTTO_DATA_DIR"] = str(tmp / "data")
+    os.environ["LOTTO_NO_AUTOSYNC"] = "1"
+    try:
+        mod = importlib.import_module("app")
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    _APP_CACHE["mod"] = mod
+    return mod
+
+
+def _draws_profile(app):
+    draws = app.seed_draws()
+    return draws, app.build_profile(app.build_frame(draws))
+
+
+def test_section_rules():
+    app = unit_app()
+    assert app.section_counts([1, 10, 11, 20, 41]) == [2, 2, 0, 0, 1]
+    assert app.section_counts([45]) == [0, 0, 0, 0, 1]
+    assert app.section_index(40) == 3 and app.section_index(41) == 4
+    assert app.max_section_count([1, 2, 3, 12, 22, 32]) == 3
+    assert app.max_section_count([]) == 0
+    # 1~6만 고르면 4개 구간이 빈다
+    assert app.missing_section_count([1, 2, 3, 4, 5, 6]) == 4
+    assert app.missing_section_count([1, 11, 21, 31, 41, 45]) == 0
+    assert app.missing_section_count([1, 2, 21, 22, 41, 45]) == 2
+
+
+def test_same_tail_rule():
+    app = unit_app()
+    assert app.max_same_tail([3, 13, 23, 24, 35, 45]) == 3
+    assert app.max_same_tail([1, 2, 3, 4, 5, 6]) == 1
+    # 끝수 0이 4개
+    assert app.max_same_tail([10, 20, 30, 40, 5, 15]) == 4
+    assert app.max_same_tail([]) == 0
+
+
+def test_carryover_and_neighbor_rules():
+    app = unit_app()
+    prev = [6, 12, 16, 20, 32, 41]
+    nums = [6, 11, 13, 17, 33, 45]
+    assert app.carryover_numbers(nums, prev) == [6]
+    assert app.carryover_count(nums, prev) == 1
+    # 11·13은 12의 ±1, 17은 16+1, 33은 32+1
+    assert app.neighbor_numbers(nums, prev) == [11, 13, 17, 33]
+    assert app.neighbor_count(nums, prev) == 4
+    # 이웃수는 이월수를 빼고 센다 (5·7은 6의 ±1)
+    assert app.neighbor_numbers([5, 7], prev) == [5, 7]
+    assert app.neighbor_count([6], prev) == 0
+    # 44의 +1인 45는 이웃수이고, 1의 -1(0)은 범위 밖
+    assert app.neighbor_numbers([2, 45], [1, 44]) == [2, 45]
+    assert app.neighbor_numbers([1, 45], [1, 44]) == [45]
+    assert app.carryover_count(nums, []) == 0
+    assert app.neighbor_count(nums, []) == 0
+
+
+def test_ac_value():
+    app = unit_app()
+    # 등차수열은 차이가 5종류뿐 → AC 0
+    assert app.ac_value([1, 2, 3, 4, 5, 6]) == 0
+    assert app.ac_value([5, 10, 15, 20, 25, 30]) == 0
+    assert app.ac_value([1, 2, 3, 7, 8, 9]) == 2
+    # 1253회 당첨번호 6·12·16·20·32·41
+    assert app.ac_value([6, 12, 16, 20, 32, 41]) == 9
+    # 차이 15종류가 모두 다르면 10
+    assert app.ac_value([1, 2, 4, 8, 16, 32]) == 10
+    assert app.ac_value([7]) == 0
+
+
+def test_generate_combos_applies_new_rules():
+    app = unit_app()
+    draws, profile = _draws_profile(app)
+    prev = draws[-1]["numbers"]
+    combos, attempts, fails = app.generate_combos(
+        count=10, fixed=[], excluded=[], odd_range=(0, 6), low_range=(0, 6),
+        sum_range=(21, 255), max_consec=6, past_wins=set(), saved_sets=set(),
+        profile=profile, exclude_past=False, exclude_saved=False,
+        section_max=3, missing_max=2, tail_max=2,
+        carry_range=(0, 2), neighbor_range=(0, 3), ac_range=(7, 10),
+        prev_numbers=prev, rng=random.Random(20261205))
+    assert len(combos) == 10, (attempts, fails)
+    for c in combos:
+        assert len(c) == 6 and len(set(c)) == 6 and c == sorted(c)
+        assert app.max_section_count(c) <= 3
+        assert app.missing_section_count(c) <= 2
+        assert app.max_same_tail(c) <= 2
+        assert 0 <= app.carryover_count(c, prev) <= 2
+        assert 0 <= app.neighbor_count(c, prev) <= 3
+        assert 7 <= app.ac_value(c) <= 10
+    assert sum(fails.values()) > 0          # 탈락 사유가 집계된다
+    assert len({tuple(c) for c in combos}) == 10
+
+
+def test_generate_combos_defaults_are_backward_compatible():
+    """새 규칙 인자를 생략해도 예전과 같이 동작(제한 없음)."""
+    app = unit_app()
+    draws, profile = _draws_profile(app)
+    combos, attempts, _ = app.generate_combos(
+        count=3, fixed=[7], excluded=[], odd_range=(2, 4), low_range=(2, 4),
+        sum_range=(100, 175), max_consec=2, past_wins=set(), saved_sets=set(),
+        profile=profile, rng=random.Random(7))
+    assert len(combos) == 3, attempts
+    assert all(7 in c for c in combos)
+
+
+def test_generate_combos_rejects_impossible_fixed():
+    app = unit_app()
+    draws, profile = _draws_profile(app)
+    prev = draws[-1]["numbers"]
+    base = dict(count=1, excluded=[], odd_range=(0, 6), low_range=(0, 6),
+                sum_range=(21, 255), max_consec=6, past_wins=set(),
+                saved_sets=set(), profile=profile)
+    try:
+        app.generate_combos(fixed=[1, 2, 3, 4], section_max=3, **base)
+    except ValueError as exc:
+        assert "한 구간" in str(exc)
+    else:
+        raise AssertionError("고정수가 한 구간에 4개인데 오류가 나지 않았습니다")
+    try:
+        app.generate_combos(fixed=prev[:3], carry_range=(0, 1), prev_numbers=prev, **base)
+    except ValueError as exc:
+        assert "이월수" in str(exc)
+    else:
+        raise AssertionError("고정수 이월수가 최대보다 많은데 오류가 나지 않았습니다")
+
+
+def test_filter_summary_handles_old_records():
+    app = unit_app()
+    assert app.filter_summary({}) == ""
+    assert app.filter_summary(None) == ""
+    assert app.filter_summary({"고정수": [7], "총합구간": [110, 170]}) == ""
+    text = app.filter_summary({"구간최대": 3, "멸구간최대": 2, "끝수최대": 2,
+                              "이월수": [0, 2], "이웃수": [0, 3], "AC값": [7, 10]})
+    assert "구간≤3" in text and "AC 7~10" in text
+
 
 def check(name: str, cond: bool, detail: str = "") -> None:
     print(("  ✅ " if cond else "  ❌ ") + name + ("" if cond else f"  → {detail}"))
     if not cond:
         failures.append(name)
+
+
+def sections_of(nums) -> list[int]:
+    counts = [0] * 5
+    for n in nums:
+        counts[4 if n >= 41 else (n - 1) // 10] += 1
+    return counts
+
+
+def ac_of(nums) -> int:
+    vals = sorted(nums)
+    diffs = {vals[j] - vals[i] for i in range(len(vals)) for j in range(i + 1, len(vals))}
+    return len(diffs) - (len(vals) - 1)
 
 
 def make_env() -> Path:
@@ -202,6 +373,38 @@ def main() -> int:
     sets = [tuple(sorted(r["numbers"])) for r in hist2]
     check("10건 누적", len(hist2) == 10, f"{len(hist2)}건")
     check("기록 간 중복 없음", len(set(sets)) == len(sets), str(sets))
+    check("새 규칙 6종이 기록에 저장",
+          bool(hist2) and {"구간최대", "멸구간최대", "끝수최대", "이월수", "이웃수", "AC값"}
+          <= set(hist2[0].get("filters") or {}), str(hist2[0].get("filters") if hist2 else None))
+
+    # 3-2) 추가 분석 규칙 슬라이더 → 실제 생성 결과에 적용되는지
+    print("\n[3-2] 추가 분석 규칙")
+    at.slider(key="section_max").set_value(2).run()
+    at.slider(key="missing_max").set_value(3).run()
+    at.slider(key="tail_max").set_value(2).run()
+    at.slider(key="carry_range").set_value((0, 6)).run()
+    at.slider(key="neighbor_range").set_value((0, 6)).run()
+    at.slider(key="ac_range").set_value((6, 10)).run()
+    check("새 규칙 슬라이더 조작 후 예외 없음", not at.exception, str(at.exception))
+    at.button(key="gen_btn").click().run()
+    check("새 규칙으로 생성 후 예외 없음", not at.exception, str(at.exception))
+    hist3 = json.loads(hist_path.read_text(encoding="utf-8"))["records"] if hist_path.exists() else []
+    newest = hist3[-5:]
+    check("15건 누적", len(hist3) == 15, f"{len(hist3)}건")
+    check("생성 조합 한 구간 2개 이하",
+          all(max(sections_of(r["numbers"])) <= 2 for r in newest),
+          str([sections_of(r["numbers"]) for r in newest]))
+    check("생성 조합 같은 끝수 2개 이하",
+          all(max(sum(1 for n in r["numbers"] if n % 10 == t)
+                  for t in {n % 10 for n in r["numbers"]}) <= 2 for r in newest),
+          str([r["numbers"] for r in newest]))
+    check("생성 조합 AC 6~10",
+          all(6 <= ac_of(r["numbers"]) <= 10 for r in newest),
+          str([ac_of(r["numbers"]) for r in newest]))
+    check("생성 조합 이월수·이웃수 0~6 (기본 범위)",
+          all(0 <= r["filters"]["이월수"][0] <= r["filters"]["이월수"][1] <= 6 for r in newest),
+          str([r["filters"].get("이월수") for r in newest]))
+    check("화면에 적용 규칙 문구 표시", "적용 규칙" in element_text(at), element_text(at)[:120])
 
     # 4) 추첨기
     print("\n[4] 비너스 추첨기")

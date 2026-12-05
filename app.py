@@ -619,6 +619,81 @@ def score_combo(nums, profile: dict) -> dict:
     }
 
 
+# ------------------------------------------------------------ 조건 규칙 계산 ----
+# 번호대(구간) — 한국 로또 공 색상과 같은 5구간
+SECTIONS = ((1, 10), (11, 20), (21, 30), (31, 40), (41, 45))
+
+
+def section_index(n: int) -> int:
+    """번호가 속한 구간의 0부터 시작하는 인덱스 (1~10 → 0 … 41~45 → 4)."""
+    n = int(n)
+    return len(SECTIONS) - 1 if n >= 41 else (n - 1) // 10
+
+
+def section_counts(nums) -> list[int]:
+    """5개 구간(1~10·11~20·21~30·31~40·41~45)에 각각 몇 개씩인지."""
+    counts = [0] * len(SECTIONS)
+    for n in nums:
+        n = int(n)
+        if 1 <= n <= 45:
+            counts[section_index(n)] += 1
+    return counts
+
+
+def max_section_count(nums) -> int:
+    """한 구간에 몰린 번호의 최대 개수."""
+    return max(section_counts(nums), default=0)
+
+
+def missing_section_count(nums) -> int:
+    """한 개도 들어 있지 않은(멸) 구간 수."""
+    return sum(1 for c in section_counts(nums) if c == 0)
+
+
+def max_same_tail(nums) -> int:
+    """끝자리(n % 10)가 같은 번호의 최대 개수. 예: 3·13·23 → 3."""
+    return max(Counter(int(n) % 10 for n in nums).values(), default=0)
+
+
+def _near_numbers(prev_numbers) -> set[int]:
+    """직전 회차 번호의 ±1 중 1~45 안에 있고 이월수는 아닌 번호."""
+    prev = {int(p) for p in prev_numbers or []}
+    return {q for p in prev for q in (p - 1, p + 1) if 1 <= q <= 45 and q not in prev}
+
+
+def carryover_numbers(nums, prev_numbers) -> list[int]:
+    """이월수 — 직전 회차 당첨번호와 똑같은 번호."""
+    prev = {int(p) for p in prev_numbers or []}
+    return sorted(int(n) for n in nums if int(n) in prev)
+
+
+def carryover_count(nums, prev_numbers) -> int:
+    return len(carryover_numbers(nums, prev_numbers))
+
+
+def neighbor_numbers(nums, prev_numbers) -> list[int]:
+    """이웃수 — 직전 회차 번호의 ±1이면서 이월수는 아닌 번호."""
+    near = _near_numbers(prev_numbers)
+    return sorted(int(n) for n in nums if int(n) in near)
+
+
+def neighbor_count(nums, prev_numbers) -> int:
+    return len(neighbor_numbers(nums, prev_numbers))
+
+
+def ac_value(nums) -> int:
+    """AC값(산술적 복잡도) = 두 수 차이의 고유 개수 - (개수 - 1).
+
+    6개 번호면 15쌍의 차이 중 서로 다른 값의 개수에서 5를 뺀 0~10 값.
+    """
+    vals = sorted(int(n) for n in nums)
+    diffs = set()
+    for i in range(len(vals)):
+        for j in range(i + 1, len(vals)):
+            diffs.add(vals[j] - vals[i])
+    return len(diffs) - (len(vals) - 1)
+
+
 # -------------------------------------------------------------- 조합 생성기 ----
 def _category(n: int) -> str:
     return ("L" if n <= 22 else "H") + ("O" if n % 2 else "E")
@@ -628,9 +703,15 @@ def generate_combos(*, count: int, fixed, excluded, odd_range, low_range,
                     sum_range, max_consec, past_wins: set, saved_sets: set,
                     profile: dict, exclude_past: bool = True,
                     exclude_saved: bool = True, rng: random.Random | None = None,
-                    max_attempts: int = 40_000):
+                    max_attempts: int = 40_000,
+                    section_max: int = 6, missing_max: int = 4,
+                    tail_max: int = 6, carry_range=(0, 6),
+                    neighbor_range=(0, 6), ac_range=(0, 10),
+                    prev_numbers=None):
     """조건을 만족하고 기존 조합과 겹치지 않는 조합 목록을 생성.
 
+    추가 규칙(구간·끝수·이월/이웃·AC)은 기본값이 모두 '제한 없음'이라
+    예전처럼 인자를 생략해도 그대로 동작한다.
     반환: (combos, attempts, fail_reasons)
     """
     rng = rng or random.Random()
@@ -641,11 +722,44 @@ def generate_combos(*, count: int, fixed, excluded, odd_range, low_range,
     if set(fixed) & excluded:
         raise ValueError("같은 번호를 고정수와 제외수에 함께 넣을 수 없습니다.")
 
+    # 고정수만으로 이미 규칙을 벗어나는 경우는 만들기 전에 분명히 알려 준다.
+    k = 6 - len(fixed)
+    if max_section_count(fixed) > section_max:
+        raise ValueError(
+            f"고정수만으로 한 구간에 {max_section_count(fixed)}개가 들어갑니다. "
+            f"'한 구간 최대 개수'를 {max_section_count(fixed)}개 이상으로 늘려 주세요.")
+    if max_same_tail(fixed) > tail_max:
+        raise ValueError(
+            f"고정수의 끝자리가 {max_same_tail(fixed)}개까지 겹칩니다. "
+            f"'같은 끝수 최대 개수'를 {max_same_tail(fixed)}개 이상으로 늘려 주세요.")
+    if missing_section_count(fixed) - k > missing_max:
+        raise ValueError(
+            "고정수 때문에 '멸구간 최대 개수'를 맞출 수 없습니다. "
+            "멸구간 최대 개수를 늘리거나 고정수를 줄여 주세요.")
+
+    prev_list = [int(p) for p in (prev_numbers or [])]
+    prev_set = set(prev_list)
+    near_set = _near_numbers(prev_list)
+    if prev_list:
+        c_fixed = carryover_count(fixed, prev_list)
+        n_fixed = neighbor_count(fixed, prev_list)
+        if c_fixed > carry_range[1]:
+            raise ValueError(
+                f"고정수에 이월수가 {c_fixed}개 있습니다. "
+                f"'이월수' 최대 개수를 {c_fixed}개 이상으로 늘려 주세요.")
+        if n_fixed > neighbor_range[1]:
+            raise ValueError(
+                f"고정수에 이웃수가 {n_fixed}개 있습니다. "
+                f"'이웃수' 최대 개수를 {n_fixed}개 이상으로 늘려 주세요.")
+        if c_fixed + n_fixed + k < carry_range[0] + neighbor_range[0]:
+            raise ValueError(
+                "고정수로는 이월수·이웃수 최소 개수를 함께 채울 수 없습니다. "
+                "이월수·이웃수 범위를 넓히거나 고정수를 줄여 주세요.")
+
     pool = [n for n in NUMBERS if n not in excluded and n not in fixed]
     by_cat = {c: [n for n in pool if _category(n) == c] for c in ("LO", "LE", "HO", "HE")}
     f_odd = sum(n % 2 for n in fixed)
     f_low = sum(n <= 22 for n in fixed)
-    k = 6 - len(fixed)
 
     odd_opts = [o for o in range(odd_range[0], odd_range[1] + 1) if 0 <= o - f_odd <= k]
     low_opts = [l for l in range(low_range[0], low_range[1] + 1) if 0 <= l - f_low <= k]
@@ -656,7 +770,6 @@ def generate_combos(*, count: int, fixed, excluded, odd_range, low_range,
     odd_w = [profile["odd_share"].get(o, 0.01) for o in odd_opts]
     low_w = [profile["low_share"].get(l, 0.01) for l in low_opts]
 
-    fixed_set = set(fixed)
     combos: list[list[int]] = []
     seen: set[tuple[int, ...]] = set()
     fails = Counter()
@@ -699,6 +812,24 @@ def generate_combos(*, count: int, fixed, excluded, odd_range, low_range,
         if consecutive_max(nums) > max_consec:
             fails["연속번호"] += 1
             continue
+        if max_section_count(nums) > section_max:
+            fails["번호대 구간"] += 1
+            continue
+        if missing_section_count(nums) > missing_max:
+            fails["멸구간"] += 1
+            continue
+        if max_same_tail(nums) > tail_max:
+            fails["동일 끝수"] += 1
+            continue
+        if prev_list and not (carry_range[0] <= len(prev_set.intersection(nums)) <= carry_range[1]):
+            fails["이월수"] += 1
+            continue
+        if prev_list and not (neighbor_range[0] <= len(near_set.intersection(nums)) <= neighbor_range[1]):
+            fails["이웃수"] += 1
+            continue
+        if not (ac_range[0] <= ac_value(nums) <= ac_range[1]):
+            fails["AC값"] += 1
+            continue
         key = tuple(nums)
         if exclude_past and key in past_wins:
             fails["역대 1등 중복"] += 1
@@ -729,6 +860,24 @@ def balls_html(nums, size: int = 36) -> str:
     return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:2px">' + "".join(spans) + "</div>"
 
 
+def filter_summary(filters: dict) -> str:
+    """저장된 필터를 한 줄로. 새 규칙이 없는 예전 기록은 빈 문자열."""
+    if not isinstance(filters, dict):
+        return ""
+    bits = []
+    if filters.get("구간최대") is not None:
+        bits.append(f"구간≤{filters['구간최대']}")
+    if filters.get("멸구간최대") is not None:
+        bits.append(f"멸구간≤{filters['멸구간최대']}")
+    if filters.get("끝수최대") is not None:
+        bits.append(f"끝수≤{filters['끝수최대']}")
+    for key, name in (("이월수", "이월"), ("이웃수", "이웃"), ("AC값", "AC")):
+        rng_pair = filters.get(key)
+        if isinstance(rng_pair, (list, tuple)) and len(rng_pair) == 2:
+            bits.append(f"{name} {rng_pair[0]}~{rng_pair[1]}")
+    return " · ".join(bits)
+
+
 def history_rows(records: list[dict]) -> pd.DataFrame:
     rows = []
     for r in records:
@@ -744,6 +893,7 @@ def history_rows(records: list[dict]) -> pd.DataFrame:
             "합계": sum(nums),
             "적합도": sc.get("적합도"),
             "생일회피": sc.get("생일회피"),
+            "추가 규칙": filter_summary(r.get("filters") or {}),
             "모드": r.get("mode"),
         })
     return pd.DataFrame(rows)
@@ -1186,6 +1336,8 @@ with tab_maker:
                + (f" · 추첨일 {target_date}" if target_date else "")
                + (f" · ⚠️ 최신 데이터가 {latest['drwNo']}회차라 추첨일이 지났습니다. 사이드바에서 업데이트해 주세요."
                   if round_stale else ""))
+    prev_numbers = list(latest["numbers"])
+    prev_round = latest["drwNo"]
 
     with st.container(border=True):
         fc1, fc2 = st.columns(2)
@@ -1209,6 +1361,30 @@ with tab_maker:
         exclude_saved = st.checkbox("기존 추천 조합과 중복 제외 (오늘 포함)", value=True,
                                     help=f"지금까지 저장한 추천 {len(history)}건과 겹치지 않게 합니다")
 
+        st.divider()
+        st.markdown("##### 🧩 추가 분석 규칙")
+        st.caption(
+            f"직전 **{prev_round}회** 당첨번호 "
+            + " · ".join(f"{n:02d}" for n in prev_numbers)
+            + " 기준 — 이월수는 그대로 겹치는 번호, 이웃수는 그 번호의 ±1(이월수 제외)입니다."
+        )
+        rc1, rc2, rc3 = st.columns(3)
+        section_max = rc1.slider("한 구간 최대 개수 (1~10·11~20·21~30·31~40·41~45)",
+                                 2, 6, 3, key="section_max",
+                                 help="5개 구간에 6개를 나누므로 한 구간에는 최소 2개가 됩니다. 6 = 제한 없음")
+        missing_max = rc2.slider("멸구간(빈 구간) 최대 개수", 0, 4, 2, key="missing_max",
+                                 help="5개 구간에서 6개를 뽑으므로 최소 한 구간은 비며, 1~2개가 흔합니다. 4 = 제한 없음")
+        tail_max = rc3.slider("같은 끝수 최대 개수", 1, 6, 2, key="tail_max",
+                              help="예: 3·13·23은 끝수 3이 3개. 6 = 제한 없음")
+        rc4, rc5, rc6 = st.columns(3)
+        carry_range = rc4.slider("이월수 개수 (직전 회차와 겹침)", 0, 6, (0, 2),
+                                 key="carry_range", help="0~6 = 제한 없음")
+        neighbor_range = rc5.slider("이웃수 개수 (직전 회차 ±1)", 0, 6, (0, 3),
+                                    key="neighbor_range", help="이월수는 빼고 셉니다. 0~6 = 제한 없음")
+        ac_range = rc6.slider("AC값 (산술 복잡도)", 0, 10, (7, 10), key="ac_range",
+                              help="두 수 차이 15쌍의 고유 개수 - 5. 7 이상이면 대부분의 역대 당첨번호 수준입니다. 0~10 = 제한 없음")
+        st.caption("위 규칙은 필요 없으면 최대 범위(제한 없음)로 두면 됩니다.")
+
     if st.button("✨ 새 조합 생성", type="primary", key="gen_btn"):
         if set(fixed) & set(excluded):
             st.error("같은 번호를 고정수와 제외수에 함께 넣을 수 없습니다.")
@@ -1221,6 +1397,10 @@ with tab_maker:
                     max_consec=int(max_consec), past_wins=past_wins,
                     saved_sets=saved_sets, profile=profile,
                     exclude_past=exclude_past, exclude_saved=exclude_saved,
+                    section_max=int(section_max), missing_max=int(missing_max),
+                    tail_max=int(tail_max), carry_range=tuple(carry_range),
+                    neighbor_range=tuple(neighbor_range), ac_range=tuple(ac_range),
+                    prev_numbers=prev_numbers,
                 )
             except ValueError as exc:
                 st.error(str(exc))
@@ -1242,8 +1422,18 @@ with tab_maker:
                                                      "홀짝점수", "고저점수", "합계", "홀수", "저번호", "연속")},
                         "filters": {"고정수": fixed, "제외수": excluded,
                                     "홀수개수": list(odd_range), "저번호개수": list(low_range),
-                                    "총합구간": list(sum_range), "연속최대": int(max_consec)},
+                                    "총합구간": list(sum_range), "연속최대": int(max_consec),
+                                    "구간최대": int(section_max), "멸구간최대": int(missing_max),
+                                    "끝수최대": int(tail_max), "이월수": list(carry_range),
+                                    "이웃수": list(neighbor_range), "AC값": list(ac_range),
+                                    "직전회차": int(prev_round)},
                     })
+                st.session_state["generated_rules"] = {
+                    "구간최대": int(section_max), "멸구간최대": int(missing_max),
+                    "끝수최대": int(tail_max), "이월수": tuple(carry_range),
+                    "이웃수": tuple(neighbor_range), "AC값": tuple(ac_range),
+                    "직전회차": int(prev_round),
+                }
                 if save_history(history + new_records):
                     history = load_history()
                     saved_sets = history_sets(history)
@@ -1258,12 +1448,23 @@ with tab_maker:
                 st.warning(
                     f"{attempts:,}회 시도했지만 조건을 모두 만족하는 새 조합을 찾지 못했습니다. "
                     f"(탈락 사유: {reason}) 조건을 조금 넓혀 보세요 — 예: 총합 구간 확대, "
-                    "연속번호 허용 3, 고정수/제외수 줄이기."
+                    "연속번호 허용 3, 한 구간 최대 4, 멸구간 최대 3, 같은 끝수 3, AC값 6~10, "
+                    "이월수·이웃수 범위 확대, 고정수/제외수 줄이기."
                 )
 
     generated = st.session_state.get("generated") or []
     if generated:
         st.markdown("#### 생성된 조합")
+        used_rules = st.session_state.get("generated_rules") or {}
+        if used_rules:
+            st.caption(
+                f"적용 규칙 — 한 구간 최대 {used_rules['구간최대']}개 · 멸구간 최대 {used_rules['멸구간최대']}개 · "
+                f"같은 끝수 최대 {used_rules['끝수최대']}개 · "
+                f"이월수 {used_rules['이월수'][0]}~{used_rules['이월수'][1]}개 · "
+                f"이웃수 {used_rules['이웃수'][0]}~{used_rules['이웃수'][1]}개 · "
+                f"AC {used_rules['AC값'][0]}~{used_rules['AC값'][1]} "
+                f"(직전 {used_rules['직전회차']}회 기준)"
+            )
         rows = []
         detail = []
         for i, g in enumerate(generated, 1):
@@ -1285,6 +1486,11 @@ with tab_maker:
                 "고저 점수": sc["고저점수"],
                 "적합도": sc["적합도"],
                 "생일 회피": sc["생일회피"],
+                "구간(5개)": "·".join(str(x) for x in section_counts(c)),
+                "같은 끝수": max_same_tail(c),
+                "이월수": carryover_count(c, prev_numbers),
+                "이웃수": neighbor_count(c, prev_numbers),
+                "AC": ac_value(c),
             })
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
                      column_config={
@@ -1300,7 +1506,9 @@ with tab_maker:
                 "총합은 ±12 구간 밀도(가중 34%), 홀짝 개수(33%), 고저 개수(33%)의 상대 점수를 합산합니다. "
                 "**생일 회피 지수(0~100)** — 32~45 번호의 비중입니다. 생일(1~31)로 번호를 고르는 사람이 많아, "
                 "높은 번호가 많을수록 당첨 시 동점자가 줄어드는 경향이 있습니다. "
-                f"역대 당첨번호에서 32~45가 차지한 비중은 {profile['high_ratio'] * 100:.1f}%입니다."
+                f"역대 당첨번호에서 32~45가 차지한 비중은 {profile['high_ratio'] * 100:.1f}%입니다. "
+                "**구간(5개)** 은 1~10·11~20·21~30·31~40·41~45 순서의 개수, "
+                "**이월·이웃수**는 직전 회차 당첨번호 기준, **AC**는 두 수 차이 15쌍의 고유 개수 - 5입니다."
             )
         st.caption(f"오늘 저장된 추천: {sum(1 for r in history if str(r.get('created_at', '')).startswith(now_kst().date().isoformat()))}건 "
                    f"· 전체 {len(history)}건")
