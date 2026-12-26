@@ -20078,5 +20078,21 @@
   "firstWinners": 14,
   "firstPrize": 2038660849,
   "totalSales": 118753945000
+ },
+ {
+  "drwNo": 1256,
+  "date": "2026-12-26",
+  "numbers": [
+   9,
+   10,
+   15,
+   21,
+   23,
+   40
+  ],
+  "bonus": 28,
+  "firstWinners": 15,
+  "firstPrize": 2011547200,
+  "totalSales": 123779558000
  }
 ]
